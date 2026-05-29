@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Голосовой тренажер Банка</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+            background-color: #1a1a1a;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+        .container {
+            text-align: center;
+            background: #2d2d2d;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            max-width: 500px;
+            width: 100%;
+        }
+        button {
+            width: 100%;
+            padding: 15px;
+            margin: 20px 0;
+            border-radius: 6px;
+            border: none;
+            background: #10b981;
+            color: white;
+            font-weight: bold;
+            font-size: 16px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        button:hover { background: #059669; }
+        button.active { background: #ef4444; }
+        #status { margin-top: 15px; font-weight: bold; color: #a3a3a3; }
+        .indicator {
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background: #ef4444;
+            display: inline-block;
+            margin-right: 10px;
+            vertical-align: middle;
+        }
+        .indicator.online { background: #10b981; box-shadow: 0 0 10px #10b981; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Голосовой тренажер ИИ</h2>
+    <p style="font-size: 14px; color: #aaa;">Промпт: Проба Банка (v5)</p>
+    
+    <button id="startBtn">Начать разговор</button>
+    
+    <div id="status">
+        <span id="led" class="indicator"></span>
+        <span id="statusText">Отключено</span>
+    </div>
+</div>
+
+<script>
+    const startBtn = document.getElementById('startBtn');
+    const statusText = document.getElementById('statusText');
+    const led = document.getElementById('led');
+
+    let peerConnection = null;
+    let localStream = null;
+    let dataChannel = null;
+
+    startBtn.addEventListener('click', async () => {
+        if (peerConnection) { stopSession(); return; }
+
+        try {
+            statusText.innerText = "Запрос доступа к микрофону...";
+            localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+            statusText.innerText = "Установка WebRTC соединения...";
+
+            peerConnection = new RTCPeerConnection({
+                bundlePolicy: "max-bundle",
+                iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+            });
+
+            const audioEl = document.createElement("audio");
+            audioEl.autoplay = true;
+            peerConnection.ontrack = (e) => { audioEl.srcObject = e.streams[0]; };
+
+            localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+            dataChannel = peerConnection.createDataChannel("oai-events");
+
+            // 1. Создаём SDP offer
+            const offer = await peerConnection.createOffer();
+            await peerConnection.setLocalDescription(offer);
+
+            // 2. Отправляем SDP на НАШ сервер (он проксирует к OpenAI с API-ключом)
+            const sdpResponse = await fetch("http://localhost:3000/api/session", {
+                method: "POST",
+                headers: { "Content-Type": "application/sdp" },
+                body: offer.sdp
+            });
+
+            if (!sdpResponse.ok) {
+                const errText = await sdpResponse.text();
+                throw new Error(`Ошибка сервера: ${sdpResponse.status} — ${errText}`);
+            }
+
+            // 3. Устанавливаем SDP answer
+            const answerSdp = await sdpResponse.text();
+            await peerConnection.setRemoteDescription(
+                new RTCSessionDescription({ type: "answer", sdp: answerSdp })
+            );
+
+            led.classList.add('online');
+            statusText.innerText = "Соединение установлено! Говорите.";
+            startBtn.innerText = "Завершить разговор";
+            startBtn.classList.add('active');
+
+        } catch (err) {
+            console.error(err);
+            alert("Ошибка: " + err.message);
+            stopSession();
+        }
+    });
+
+    function stopSession() {
+        if (dataChannel) { dataChannel.close(); dataChannel = null; }
+        if (peerConnection) { peerConnection.close(); peerConnection = null; }
+        if (localStream) { localStream.getTracks().forEach(track => track.stop()); localStream = null; }
+        led.classList.remove('online');
+        statusText.innerText = "Отключено";
+        startBtn.innerText = "Начать разговор";
+        startBtn.classList.remove('active');
+    }
+</script>
+</body>
+</html>
